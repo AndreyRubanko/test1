@@ -1,0 +1,15 @@
+{
+  "video": {
+    "codec": "libx265",
+    "crf": 24,
+    "preset": "slow",
+    "height": 1080
+  },
+  "audio": {
+    "codec": "libopus",
+    "bitrate": 128
+  },
+  "subtitle": {
+    "codec": "copy"
+  }
+}

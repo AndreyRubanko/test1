@@ -1,6 +1,7 @@
 # mkv-editor.ps1 — Interactive MKV stream editor
-# Version: 2026-12-11 12:30
+# Version: 2026-12-11 13:00
 # Usage: .\mkv-editor.ps1 <input.mkv>
+# Config: mkv-editor-defaults.json (same folder as script)
 $ErrorActionPreference = "Stop"
 
 # ═══════════════════════════════════════════════════════════════════
@@ -24,8 +25,44 @@ foreach ($tool in @("ffprobe", "ffmpeg")) {
 }
 
 Write-Host ""
-Write-Host "=== mkv-editor | 2026-12-11 12:30 ===" -ForegroundColor Cyan
+Write-Host "=== mkv-editor | 2026-12-11 13:00 ===" -ForegroundColor Cyan
 Write-Host ""
+
+# ═══════════════════════════════════════════════════════════════════
+# Load defaults from JSON config
+# ═══════════════════════════════════════════════════════════════════
+$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$defaultsFile = Join-Path $scriptDir "mkv-editor-defaults.json"
+$defaults = @{
+    video  = @{ codec = "libx265"; crf = 18; preset = "slow"; height = 0 }
+    audio  = @{ codec = "copy"; bitrate = 0 }
+    subtitle = @{ codec = "copy" }
+}
+if (Test-Path $defaultsFile) {
+    $loaded = Get-Content $defaultsFile -Raw | ConvertFrom-Json
+    if ($loaded.video) {
+        if ($loaded.video.codec)  { $defaults.video.codec  = $loaded.video.codec }
+        if ($loaded.video.crf)    { $defaults.video.crf    = [int]$loaded.video.crf }
+        if ($loaded.video.preset) { $defaults.video.preset = $loaded.video.preset }
+        if ($loaded.video.height) { $defaults.video.height = [int]$loaded.video.height }
+    }
+    if ($loaded.audio) {
+        if ($loaded.audio.codec)   { $defaults.audio.codec   = $loaded.audio.codec }
+        if ($loaded.audio.bitrate) { $defaults.audio.bitrate = [int]$loaded.audio.bitrate }
+    }
+    if ($loaded.subtitle) {
+        if ($loaded.subtitle.codec) { $defaults.subtitle.codec = $loaded.subtitle.codec }
+    }
+    Write-Host "Defaults loaded from: $defaultsFile" -ForegroundColor DarkGray
+    Write-Host ("  Video:    {0} crf{1} {2} {3}" -f $defaults.video.codec, $defaults.video.crf, $defaults.video.preset, $(if($defaults.video.height -gt 0){"$($defaults.video.height)p"}else{"keep"})) -ForegroundColor DarkGray
+    Write-Host ("  Audio:    {0} {1}" -f $defaults.audio.codec, $(if($defaults.audio.bitrate -gt 0){"$($defaults.audio.bitrate)k"}else{""})) -ForegroundColor DarkGray
+    Write-Host ("  Subtitle: {0}" -f $defaults.subtitle.codec) -ForegroundColor DarkGray
+    Write-Host ""
+}
+else {
+    Write-Host "No defaults file found (create mkv-editor-defaults.json next to script)" -ForegroundColor DarkGray
+    Write-Host ""
+}
 
 # ═══════════════════════════════════════════════════════════════════
 # Analyze with ffprobe
@@ -58,7 +95,7 @@ foreach ($s in $probe.streams) {
     $bitrate = 0
     if ($s.bit_rate) { $bitrate = [long]$s.bit_rate }
     elseif ($s.tags.BPS) { $bitrate = [long]$s.tags.BPS }
-    
+
     $sizeBytes = if ($bitrate -gt 0) { [math]::Round($bitrate * $duration / 8) } else { 0 }
     $lang = if ($s.tags.language) { $s.tags.language } else { "und" }
     $title = if ($s.tags.title) { $s.tags.title } else { "" }
@@ -152,6 +189,7 @@ function Show-Streams {
 function Show-Menu {
     Write-Host "Commands:" -ForegroundColor Cyan
     Write-Host "  [number]  - Edit stream action (e.g. '0' to edit stream #0)" -ForegroundColor Gray
+    Write-Host "  d         - Apply defaults to all streams (modify video+audio, copy subs)" -ForegroundColor Gray
     Write-Host "  s         - Show streams table" -ForegroundColor Gray
     Write-Host "  r         - Reset all to COPY" -ForegroundColor Gray
     Write-Host "  go        - Build ffmpeg command and execute" -ForegroundColor Gray
@@ -169,7 +207,7 @@ function Edit-Stream($idx) {
     Write-Host ""
     Write-Host "Stream #$($s.Index): $($s.Type) | $($s.Info) | $($s.Lang)" -ForegroundColor Cyan
     Write-Host "  1) Copy (no changes)" -ForegroundColor White
-    Write-Host "  2) Modify (change codec/bitrate/resolution)" -ForegroundColor Yellow
+    Write-Host "  2) Modify with defaults (press Enter to accept each default, or type to override)" -ForegroundColor Yellow
     Write-Host "  3) Delete (exclude from output)" -ForegroundColor Red
     Write-Host ""
     $choice = Read-Host "  Choice [1/2/3]"
@@ -184,41 +222,55 @@ function Edit-Stream($idx) {
             $s.Action = "modify"
 
             if ($s.Type -eq "video") {
+                $defCodec  = $defaults.video.codec
+                $defCrf    = $defaults.video.crf
+                $defPreset = $defaults.video.preset
+                $defHeight = $defaults.video.height
+
                 Write-Host ""
                 Write-Host "  Video codec (current: $($s.Codec)):" -ForegroundColor Gray
                 Write-Host "    1) libx264 (H.264)" -ForegroundColor Gray
                 Write-Host "    2) libx265 (H.265/HEVC)" -ForegroundColor Gray
                 Write-Host "    3) libsvtav1 (AV1)" -ForegroundColor Gray
                 Write-Host "    4) copy (keep current)" -ForegroundColor Gray
-                $vc = Read-Host "    Choice [1-4]"
+                $defCodecNum = switch ($defCodec) { "libx264" {"1"} "libx265" {"2"} "libsvtav1" {"3"} "copy" {"4"} default {"2"} }
+                $vc = Read-Host "    Choice [1-4, default $defCodecNum=$defCodec]"
+                if (-not $vc) { $vc = $defCodecNum }
                 $s.NewCodec = switch ($vc) {
                     "1" { "libx264" }
                     "2" { "libx265" }
                     "3" { "libsvtav1" }
                     "4" { "copy" }
-                    default { "libx265" }
+                    default { $defCodec }
                 }
 
                 if ($s.NewCodec -ne "copy") {
-                    $crf = Read-Host "    CRF [default 18]"
-                    if (-not $crf) { $crf = "18" }
+                    $crf = Read-Host "    CRF [default $defCrf]"
+                    if (-not $crf) { $crf = $defCrf }
                     $s.NewBitrate = "crf$crf"
 
                     Write-Host "    Preset:" -ForegroundColor Gray
                     Write-Host "      1) medium  2) slow  3) slower" -ForegroundColor Gray
-                    $pr = Read-Host "      Choice [1-3, default 2]"
+                    $defPresetNum = switch ($defPreset) { "medium" {"1"} "slow" {"2"} "slower" {"3"} default {"2"} }
+                    $pr = Read-Host "      Choice [1-3, default $defPresetNum=$defPreset]"
+                    if (-not $pr) { $pr = $defPresetNum }
                     $preset = switch ($pr) {
                         "1" { "medium" }
+                        "2" { "slow" }
                         "3" { "slower" }
-                        default { "slow" }
+                        default { $defPreset }
                     }
                     $s.Filters = "preset=$preset"
                 }
 
                 Write-Host "    Resolution (current: $($s.Width)x$($s.Height)):" -ForegroundColor Gray
+                $defHeightLabel = if ($defHeight -gt 0) { "${defHeight}p" } else { "keep" }
+                $defResNum = switch ($defHeight) { 2160 {"2"} 1080 {"3"} 720 {"4"} 0 {"1"} default {"5"} }
                 Write-Host "      1) Keep  2) 2160p  3) 1080p  4) 720p  5) Custom" -ForegroundColor Gray
-                $res = Read-Host "      Choice [1-5, default 1]"
+                $res = Read-Host "      Choice [1-5, default $defResNum=$defHeightLabel]"
+                if (-not $res) { $res = $defResNum }
                 $s.NewHeight = switch ($res) {
+                    "1" { 0 }
                     "2" { 2160 }
                     "3" { 1080 }
                     "4" { 720 }
@@ -226,44 +278,55 @@ function Edit-Stream($idx) {
                         $h = Read-Host "      Enter height (e.g. 480)"
                         [int]$h
                     }
-                    default { 0 }
+                    default { $defHeight }
                 }
             }
             elseif ($s.Type -eq "audio") {
+                $defACodec  = $defaults.audio.codec
+                $defBitrate = $defaults.audio.bitrate
+
                 Write-Host ""
                 Write-Host "  Audio codec (current: $($s.Codec)):" -ForegroundColor Gray
                 Write-Host "    1) ac3    2) eac3    3) aac    4) libopus    5) copy" -ForegroundColor Gray
-                $ac = Read-Host "    Choice [1-5]"
+                $defACodecNum = switch ($defACodec) { "ac3" {"1"} "eac3" {"2"} "aac" {"3"} "libopus" {"4"} "copy" {"5"} default {"5"} }
+                $ac = Read-Host "    Choice [1-5, default $defACodecNum=$defACodec]"
+                if (-not $ac) { $ac = $defACodecNum }
                 $s.NewCodec = switch ($ac) {
                     "1" { "ac3" }
                     "2" { "eac3" }
                     "3" { "aac" }
                     "4" { "libopus" }
                     "5" { "copy" }
-                    default { "copy" }
+                    default { $defACodec }
                 }
 
                 if ($s.NewCodec -ne "copy") {
-                    $defaultBr = switch ($s.NewCodec) {
+                    $fallbackBr = switch ($s.NewCodec) {
                         "ac3"     { "640" }
                         "eac3"    { "640" }
                         "aac"     { "256" }
                         "libopus" { "192" }
                     }
-                    $br = Read-Host "    Bitrate kb/s [default $defaultBr]"
-                    if (-not $br) { $br = $defaultBr }
+                    $showBr = if ($defBitrate -gt 0) { $defBitrate } else { $fallbackBr }
+                    $br = Read-Host "    Bitrate kb/s [default $showBr]"
+                    if (-not $br) { $br = $showBr }
                     $s.NewBitrate = $br
                 }
             }
             elseif ($s.Type -eq "subtitle") {
+                $defSCodec = $defaults.subtitle.codec
+
                 Write-Host ""
                 Write-Host "  Subtitle codec (current: $($s.Codec)):" -ForegroundColor Gray
                 Write-Host "    1) copy  2) srt (subrip)  3) ass" -ForegroundColor Gray
-                $sc = Read-Host "    Choice [1-3]"
+                $defSCodecNum = switch ($defSCodec) { "copy" {"1"} "subrip" {"2"} "ass" {"3"} default {"1"} }
+                $sc = Read-Host "    Choice [1-3, default $defSCodecNum=$defSCodec]"
+                if (-not $sc) { $sc = $defSCodecNum }
                 $s.NewCodec = switch ($sc) {
+                    "1" { "copy" }
                     "2" { "subrip" }
                     "3" { "ass" }
-                    default { "copy" }
+                    default { $defSCodec }
                 }
             }
 
@@ -277,6 +340,48 @@ function Edit-Stream($idx) {
             Write-Host "  Invalid choice" -ForegroundColor Red
         }
     }
+}
+
+# ═══════════════════════════════════════════════════════════════════
+# Apply defaults to all streams at once
+# ═══════════════════════════════════════════════════════════════════
+function Apply-Defaults {
+    foreach ($s in $streams) {
+        switch ($s.Type) {
+            "video" {
+                $s.Action = "modify"
+                $s.NewCodec = $defaults.video.codec
+                $s.NewBitrate = "crf$($defaults.video.crf)"
+                $s.Filters = "preset=$($defaults.video.preset)"
+                $s.NewHeight = $defaults.video.height
+                if ($s.NewCodec -eq "copy") { $s.Action = "copy"; $s.NewCodec = ""; $s.NewBitrate = ""; $s.NewHeight = 0; $s.Filters = "" }
+            }
+            "audio" {
+                if ($defaults.audio.codec -eq "copy") {
+                    $s.Action = "copy"
+                    $s.NewCodec = ""; $s.NewBitrate = ""
+                }
+                else {
+                    $s.Action = "modify"
+                    $s.NewCodec = $defaults.audio.codec
+                    $s.NewBitrate = if ($defaults.audio.bitrate -gt 0) { "$($defaults.audio.bitrate)" } else {
+                        switch ($defaults.audio.codec) { "ac3" {"640"} "eac3" {"640"} "aac" {"256"} "libopus" {"192"} default {"192"} }
+                    }
+                }
+            }
+            "subtitle" {
+                if ($defaults.subtitle.codec -eq "copy") {
+                    $s.Action = "copy"
+                    $s.NewCodec = ""
+                }
+                else {
+                    $s.Action = "modify"
+                    $s.NewCodec = $defaults.subtitle.codec
+                }
+            }
+        }
+    }
+    Write-Host "Defaults applied to all streams" -ForegroundColor Green
 }
 
 # ═══════════════════════════════════════════════════════════════════
@@ -424,6 +529,10 @@ while ($true) {
     elseif ($cmd -eq "s") {
         Show-Streams
     }
+    elseif ($cmd -eq "d") {
+        Apply-Defaults
+        Show-Streams
+    }
     elseif ($cmd -eq "r") {
         foreach ($s in $streams) {
             $s.Action = "copy"; $s.NewCodec = ""; $s.NewBitrate = ""; $s.NewHeight = 0; $s.Filters = ""
@@ -491,6 +600,6 @@ while ($true) {
         Show-Streams
     }
     else {
-        Write-Host "Unknown command. Type 's' for streams, number to edit, 'go' to execute, 'q' to quit." -ForegroundColor Yellow
+        Write-Host "Unknown command. Type 's' for streams, number to edit, 'd' for defaults, 'go' to execute, 'q' to quit." -ForegroundColor Yellow
     }
 }
