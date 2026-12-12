@@ -188,60 +188,16 @@ Write-Host "Size:      $szFileGB GB" -ForegroundColor White
 Write-Host "Bitrate:   $brFileKbps kb/s" -ForegroundColor White
 Write-Host ""
 
-
-# --- Calculate actual stream sizes from packet data ---
-Write-Host "Calculating actual stream sizes (scanning packets)..." -ForegroundColor Cyan
-
-$streamSizes = @{}
-
-$packetData = & ffprobe -v error `
-    -show_entries packet=stream_index,size `
-    -of csv=p=0 `
-    "$inputFile"
-
-if ($LASTEXITCODE -eq 0) {
-    foreach ($line in $packetData) {
-        if ($line -match '^(\d+),(\d+)$') {
-            $idx = [int]$Matches[1]
-            $bytes = [long]$Matches[2]
-
-            if (-not $streamSizes.ContainsKey($idx)) {
-                $streamSizes[$idx] = [long]0
-            }
-
-            $streamSizes[$idx] += $bytes
-        }
-    }
-}
-
-Write-Host "Packet analysis completed." -ForegroundColor Green
-
 # --- Parse streams ---
 $streams = @()
 $videoIdx = 0; $audioIdx = 0; $subIdx = 0
 
-
 foreach ($s in $probe.streams) {
     $bitrate = 0
+    if ($s.bit_rate) { $bitrate = [long]$s.bit_rate }
+    elseif ($s.tags.BPS) { $bitrate = [long]$s.tags.BPS }
 
-    if ($s.bit_rate) {
-        $bitrate = [long]$s.bit_rate
-    }
-    elseif ($s.tags.BPS) {
-        $bitrate = [long]$s.tags.BPS
-    }
-
-    # Prefer actual packet sizes; fallback to bitrate estimation
-    if ($streamSizes.ContainsKey([int]$s.index)) {
-        $sizeBytes = $streamSizes[[int]$s.index]
-    }
-    elseif ($bitrate -gt 0) {
-        $sizeBytes = [long][math]::Round($bitrate * $duration / 8)
-    }
-    else {
-        $sizeBytes = 0
-    }
-
+    $sizeBytes = if ($bitrate -gt 0) { [math]::Round($bitrate * $duration / 8) } else { 0 }
     $lang = if ($s.tags.language) { $s.tags.language } else { "und" }
     $title = if ($s.tags.title) { $s.tags.title } else { "" }
 

@@ -2,8 +2,8 @@
   "video": {
     "codec": "libx265",
     "crf": 24,
-    "preset": "slow",
-    "height": 1080
+    "preset": "medium",
+    "height": 720
   },
   "audio": {
     "codec": "libopus",
