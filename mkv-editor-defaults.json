@@ -2,7 +2,7 @@
   "video": {
     "codec": "libx265",
     "crf": 24,
-    "preset": "medium",
+    "preset": "slow",
     "height": 720
   },
   "audio": {
@@ -11,5 +11,7 @@
   },
   "subtitle": {
     "codec": "copy"
-  }
+  },
+  "threads": 2,
+  "segment_minutes": 10
 }

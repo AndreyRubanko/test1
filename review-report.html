@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>mkv-editor.ps1 - review (threads + resume)</title>
+<style>
+  body { background:#0f1117; color:#d6d9e0; font-family:Segoe UI,Arial,sans-serif; margin:32px; line-height:1.5; }
+  h1 { color:#7cc4ff; font-weight:600; margin-bottom:4px; }
+  h2 { color:#9fb3c8; font-weight:500; margin-top:32px; border-bottom:1px solid #2a2f3a; padding-bottom:6px; }
+  .sub { color:#7d8590; margin-bottom:24px; }
+  table { border-collapse:collapse; width:100%; margin-top:12px; }
+  th, td { border:1px solid #2a2f3a; padding:10px 12px; vertical-align:top; text-align:left; }
+  th { background:#1a1f2b; color:#9fb3c8; font-weight:600; }
+  tr:nth-child(even) td { background:#141822; }
+  code { background:#1e2430; color:#ffd479; padding:1px 5px; border-radius:4px; font-family:Consolas,monospace; font-size:0.92em; }
+  .sev { font-weight:700; padding:2px 8px; border-radius:4px; white-space:nowrap; }
+  .crit { background:#5c1d24; color:#ff9aa5; }
+  .high { background:#5a3a12; color:#ffc27a; }
+  .med  { background:#4a4614; color:#f2e27a; }
+  .low  { background:#1f3a2a; color:#8fe0a8; }
+  .cert { color:#7d8590; white-space:nowrap; }
+  .box { background:#151a24; border-left:4px solid #7cc4ff; padding:12px 16px; margin-top:12px; }
+</style>
+</head>
+<body>
+<h1>mkv-editor.ps1 - review</h1>
+<div class="sub">Scope: the threads and segment/resume changes, plus the original slowdown diagnosis. 2026-12-16</div>
+
+<h2>Implementation issues</h2>
+<table>
+<tr><th>#</th><th>Severity</th><th>Issue</th><th>Why it breaks</th><th>Fix</th><th>Certainty</th></tr>
+
+<tr><td>1</td><td><span class="sev crit">Critical</span></td>
+<td>The thread limit most likely does nothing for libx265</td>
+<td><code>-threads</code> sits before <code>-i</code>, so it only limits the decoder. libx265 also ignores ffmpeg's <code>-threads</code> and builds its own thread pool from every core.</td>
+<td>Use <code>-x265-params pools=N:frame-threads=1</code> for x265, <code>-threads N</code> after <code>-i</code> for x264, and <code>-svtav1-params lp=N</code> for SVT-AV1</td>
+<td class="cert">~85% High</td></tr>
+
+<tr><td>2</td><td><span class="sev high">High</span></td>
+<td>Encoding audio and subtitles per segment causes glitches at the 13 joins</td>
+<td>Each re-encoded audio chunk gets encoder padding (Opus pre-skip, AAC/AC3 frame padding), which causes clicks or gaps and slow A/V drift. Copied streams cut with <code>-ss</code> snap to packets, so they overlap or leave gaps. Subtitles that span a boundary get cut or duplicated, and chapters get repeated.</td>
+<td>Split only the video into segments. At the end, do one mux of the joined video with audio, subtitles and chapters taken from the original file. Encoding audio for a 2 h film takes minutes.</td>
+<td class="cert">~80% High</td></tr>
+
+<tr><td>3</td><td><span class="sev high">High</span></td>
+<td>The last segment is cut short</td>
+<td><code>[math]::Min(600, 333.12)</code> returns <code>333</code> because PowerShell picks the int overload (I checked this). The test output shows <code>-t 333</code>, so the end of the film is lost.</td>
+<td>Leave out <code>-t</code> on the last segment and cast to <code>[double]</code></td>
+<td class="cert">~99% High</td></tr>
+
+<tr><td>4</td><td><span class="sev high">High</span></td>
+<td>Resume isn't detected if the output goes to a different folder</td>
+<td>The job folder is created next to the output but searched for next to the input</td>
+<td>Use one location for both</td>
+<td class="cert">~99% High</td></tr>
+
+<tr><td>5</td><td><span class="sev med">Medium</span></td>
+<td>An interrupted segment could be marked as done</td>
+<td>If ffmpeg exits with code 0 after Ctrl+C, a truncated segment counts as complete. A kill during the <code>job.json</code> write corrupts the state file.</td>
+<td>Check each segment's duration with ffprobe before marking it done. Write <code>job.json</code> to a temp file and rename it.</td>
+<td class="cert">~50% Moderate (I haven't confirmed ffmpeg's exit code on Ctrl+C, but the check is cheap)</td></tr>
+
+<tr><td>6</td><td><span class="sev med">Medium</span></td>
+<td>Some filenames break the commands</td>
+<td>An apostrophe (e.g. <code>Ocean's Eleven</code>) breaks the concat list. <code>$</code> or a backtick in a path breaks <code>Invoke-Expression</code>.</td>
+<td>Call <code>&amp; ffmpeg @argArray</code> instead of <code>Invoke-Expression</code>, and escape <code>'</code> in the concat list</td>
+<td class="cert">~95% High</td></tr>
+
+<tr><td>7</td><td><span class="sev med">Medium</span></td>
+<td>Segmenting runs even when the video is copied</td>
+<td>A copy-only job is already fast. Splitting it adds keyframe overlaps for no benefit.</td>
+<td>Segment only when the video is re-encoded</td>
+<td class="cert">~95% High</td></tr>
+
+<tr><td>8</td><td><span class="sev low">Low</span></td>
+<td>Resume uses the thread count saved in the job</td>
+<td>You can't lower the threads in the middle of a job if the laptop runs too hot</td>
+<td>Use the current value from the JSON when resuming</td>
+<td class="cert">~99% High</td></tr>
+
+<tr><td>9</td><td><span class="sev low">Low</span></td>
+<td>Uses about 2x the output size in disk space</td>
+<td>Segments and the final file exist at the same time until cleanup</td>
+<td>Show a warning or check free space before starting</td>
+<td class="cert">Info</td></tr>
+</table>
+
+<h2>Diagnosis correction (10 fps to 1 fps)</h2>
+<div class="box">
+I said earlier that this was thermal throttling with ~95% certainty. That was too confident without temperature or clock data. The 80% CPU figure also doesn't prove throttling.
+<br><br>
+<b>Hypothesis A - thermal throttling:</b> ~55% Moderate. To check, watch the CPU speed in Task Manager or HWMonitor temperatures while it encodes.<br>
+<b>Hypothesis B - Windows 11 power throttling (EcoQoS) or the Balanced/battery power mode</b>, especially when the window is minimized, the screen is off or the laptop is on battery: ~35% Moderate. To check, plug in, set the Power mode to Best performance, and run as admin:
+<code>powercfg /powerthrottling disable /path "C:\path\to\ffmpeg.exe"</code><br>
+<b>Other causes</b> (RAM or pagefile pressure, a background scan): ~10% Low.
+<br><br>
+Optional: if the laptop has an Intel iGPU, <code>hevc_qsv</code> hardware encoding is much faster and runs much cooler than libx265.
+</div>
+</body>
+</html>
