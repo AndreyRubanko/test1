@@ -1,5 +1,5 @@
 # mkv-editor.ps1 - Interactive MKV stream editor
-# Version: 2026-12-16 v2
+echo Version: 2026-12-16 v3
 # Usage: .\mkv-editor.ps1 <input.mkv>
 #        .\mkv-editor.ps1 test          (demo mode with fake data)
 # Config: mkv-editor-defaults.json (same folder as script)
